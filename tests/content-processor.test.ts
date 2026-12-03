@@ -2331,6 +2331,267 @@ describe('ContentProcessor', () => {
         });
     });
 
+    // ─── crawlWebsite: one page reachable under several URLs ─────────
+    describe('crawlWebsite duplicate page URLs', () => {
+        const base = 'https://example.com/docs/';
+        const config: WebsiteSourceConfig = {
+            type: 'website',
+            product_name: 'TestProduct',
+            version: '1.0',
+            max_size: 100000,
+            url: base,
+            database_config: { type: 'sqlite', params: {} }
+        };
+
+        // Where the server sends each URL; anything not listed answers itself.
+        let redirects: Record<string, string>;
+        let links: Record<string, string[]>;
+        let visited: Set<string>;
+        let stored: string[];
+        let rendered: string[];
+
+        const resolve = (url: string) => {
+            const [page, fragment] = url.split('#');
+            const target = redirects[page] ?? page;
+            return fragment ? `${target}#${fragment}` : target;
+        };
+        // Mirrors Doc2Vec.processWebsite, which marks what it stores as visited
+        const storeContent = async (url: string) => {
+            visited.add(url);
+            stored.push(url);
+            return true;
+        };
+        const crawl = (options: Parameters<ContentProcessor['crawlWebsite']>[5] = {}, source = config) =>
+            processor.crawlWebsite(base, source, storeContent, testLogger, visited, options);
+        const mockHead = (etag?: string) =>
+            vi.spyOn(axios, 'head').mockImplementation(async (url: string) => ({
+                headers: etag ? { etag } : {},
+                request: { res: { responseUrl: resolve(url) } },
+            }) as any);
+
+        beforeEach(async () => {
+            redirects = {};
+            links = {};
+            visited = new Set();
+            stored = [];
+            rendered = [];
+            const puppeteerModule = await import('puppeteer');
+            vi.spyOn(puppeteerModule.default, 'executablePath').mockResolvedValue('/nonexistent/chrome' as any);
+            vi.spyOn(puppeteerModule.default, 'launch').mockResolvedValue({
+                newPage: vi.fn().mockResolvedValue({ goto: vi.fn().mockResolvedValue(null), close: vi.fn() }),
+                close: vi.fn().mockResolvedValue(undefined),
+                connected: true,
+            } as any);
+            vi.spyOn(processor as any, 'probeOversizedPage').mockResolvedValue(null);
+            vi.spyOn(processor as any, 'processPage').mockImplementation(async (...args: any[]) => {
+                rendered.push(args[0]);
+                const finalUrl = resolve(args[0]);
+                return { content: '# Page', links: links[finalUrl] ?? [], finalUrl, etag: '"v1"' };
+            });
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('stores a page linked by section under its URL without the fragment', async () => {
+            links[base] = ['page/#one', 'page/#two', 'page/'];
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}page/`]);
+        });
+
+        it('stores a redirecting URL under the URL it redirects to', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            links[base] = ['page#section'];
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}page/`]);
+        });
+
+        it.each([
+            ['redirecting URL first', ['page#section', 'page/']],
+            ['final URL first', ['page/', 'page#section']],
+        ])('stores a page linked with and without a trailing slash once (%s)', async (_, pageLinks) => {
+            redirects[`${base}page`] = `${base}page/`;
+            links[base] = pageLinks;
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}page/`]);
+        });
+
+        it.each([
+            ['duplicate first', [`${base}page#section`, `${base}page`, `${base}page/`]],
+            ['final URL first', [`${base}page/`, `${base}page`, `${base}page#section`]],
+        ])('leaves duplicates stored by earlier crawls to the cleanup (%s)', async (_, known) => {
+            redirects[`${base}page`] = `${base}page/`;
+            await crawl({ knownUrls: new Set(known) });
+
+            expect(visited.has(`${base}page/`)).toBe(true);
+            expect(visited.has(`${base}page`)).toBe(false);
+            expect(visited.has(`${base}page#section`)).toBe(false);
+        });
+
+        it('loads a redirecting URL only once per crawl', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            links[base] = ['page', 'other/'];
+            links[`${base}page/`] = ['/docs/page#a'];
+            links[`${base}other/`] = ['/docs/page#b', '/docs/page'];
+            await crawl();
+
+            expect(rendered.filter(url => url.startsWith(`${base}page`))).toEqual([`${base}page`]);
+        });
+
+        it('keeps the requested URL when the redirect leaves the source', async () => {
+            redirects[`${base}moved`] = 'https://example.com/elsewhere/';
+            links[base] = ['moved'];
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}moved`]);
+            expect(visited.has(`${base}moved`)).toBe(true);
+        });
+
+        it('keeps the requested URL when the final URL differs only by its query', async () => {
+            redirects[`${base}page`] = `${base}page?lang=en`;
+            links[base] = ['page'];
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}page`]);
+            expect(visited.has(`${base}page`)).toBe(true);
+        });
+
+        it('keeps the query string of a page', async () => {
+            links[base] = ['page?tab=linux#install'];
+            await crawl();
+
+            expect(stored).toEqual([base, `${base}page?tab=linux`]);
+        });
+
+        it('stores the ETag under the URL the content is stored under', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            links[base] = ['page'];
+            vi.spyOn(axios, 'head').mockRejectedValue(new Error('HEAD not supported'));
+            const etagStore = { get: vi.fn().mockResolvedValue(undefined), set: vi.fn().mockResolvedValue(undefined) };
+            await crawl({ etagStore });
+
+            expect(etagStore.set.mock.calls.map(call => call[0])).toEqual([base, `${base}page/`]);
+        });
+
+        it('stores the lastmod of the URL the content is stored under', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            vi.spyOn(axios, 'get').mockResolvedValueOnce({
+                data: `<urlset><url><loc>${base}page/</loc><lastmod>2026-01-01</lastmod></url></urlset>`,
+            } as any);
+            const lastmodStore = { get: vi.fn().mockResolvedValue(undefined), set: vi.fn().mockResolvedValue(undefined) };
+            await crawl(
+                { lastmodStore, knownUrls: new Set([`${base}page`]) },
+                { ...config, sitemap_url: 'https://example.com/sitemap.xml' },
+            );
+
+            expect(lastmodStore.set.mock.calls).toEqual([[`${base}page/`, '2026-01-01']]);
+        });
+
+        it('does not keep a redirecting URL because its ETag is unchanged', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            mockHead('"v1"');
+            const etagStore = { get: vi.fn().mockResolvedValue('"v1"'), set: vi.fn().mockResolvedValue(undefined) };
+            await crawl({ etagStore, knownUrls: new Set([`${base}page`]) });
+
+            // Both pages are unchanged, so nothing is rendered; only the final
+            // URL survives the cleanup
+            expect(rendered).toEqual([]);
+            expect(visited.has(`${base}page/`)).toBe(true);
+            expect(visited.has(`${base}page`)).toBe(false);
+        });
+
+        it('follows a redirect seen by HEAD without rendering the redirecting URL', async () => {
+            redirects[`${base}page`] = `${base}page/`;
+            links[base] = ['page#section'];
+            mockHead('"v2"');
+            const etagStore = { get: vi.fn().mockResolvedValue('"v1"'), set: vi.fn().mockResolvedValue(undefined) };
+            await crawl({ etagStore });
+
+            expect(rendered).toEqual([base, `${base}page/`]);
+            expect(stored).toEqual([base, `${base}page/`]);
+        });
+
+        it('follows a redirect seen by HEAD after a 429', async () => {
+            const rateLimited = Object.assign(new Error('429'), {
+                response: { status: 429, headers: { 'retry-after': '0' } },
+            });
+            const head = mockHead('"v1"');
+            head.mockRejectedValueOnce(rateLimited);
+            const etagStore = { get: vi.fn().mockResolvedValue('"v1"'), set: vi.fn().mockResolvedValue(undefined) };
+            // The base URL is the one rate-limited, so it redirects here
+            redirects[base] = `${base}home/`;
+            await crawl({ etagStore });
+
+            expect(visited.has(`${base}home/`)).toBe(true);
+            expect(visited.has(base)).toBe(false);
+        });
+
+        describe('when the page could not be stored', () => {
+            const known = [`${base}page`, `${base}page#section`];
+            const failPage = (failure: () => any) => {
+                redirects[`${base}page`] = `${base}page/`;
+                const working = (processor as any).processPage.getMockImplementation();
+                (processor as any).processPage.mockImplementation(async (...args: any[]) => ({
+                    ...await working(...args),
+                    ...(args[0].startsWith(`${base}page`) ? failure() : {}),
+                }));
+            };
+            const expectKept = () => {
+                for (const url of known) expect(visited.has(url)).toBe(true);
+            };
+
+            it('keeps duplicates when storing the content fails', async () => {
+                redirects[`${base}page`] = `${base}page/`;
+                const failing = async (url: string) => !url.startsWith(`${base}page`);
+                await processor.crawlWebsite(base, config, failing, testLogger, visited, { knownUrls: new Set(known) });
+                expectKept();
+            });
+
+            it('keeps duplicates when the page has no content', async () => {
+                failPage(() => ({ content: null }));
+                await crawl({ knownUrls: new Set(known) });
+                expectKept();
+            });
+
+            it('keeps duplicates when loading the page fails', async () => {
+                failPage(() => { throw new Error('render failed'); });
+                await crawl({ knownUrls: new Set(known) });
+                expectKept();
+            });
+
+            it('keeps duplicates when HEAD finds the page forbidden', async () => {
+                vi.spyOn(axios, 'head').mockRejectedValue(
+                    Object.assign(new Error('403'), { response: { status: 403 } }));
+                const etagStore = { get: vi.fn(), set: vi.fn() };
+                await crawl({ etagStore, knownUrls: new Set(known) });
+                expectKept();
+            });
+
+            it('keeps no duplicates when the page is gone (404)', async () => {
+                failPage(() => { throw Object.assign(new Error('404'), { status: 404 }); });
+                await crawl({ knownUrls: new Set(known) });
+                for (const url of known) expect(visited.has(url)).toBe(false);
+            });
+        });
+
+        it('reports a broken link once, without the fragment', async () => {
+            links[base] = ['gone/#a', 'gone/#b'];
+            const working = (processor as any).processPage.getMockImplementation();
+            (processor as any).processPage.mockImplementation(async (...args: any[]) => {
+                if (args[0].includes('gone')) throw Object.assign(new Error('HTTP 404'), { status: 404 });
+                return working(...args);
+            });
+            const result = await crawl();
+
+            expect(result.brokenLinks).toEqual([{ source: base, target: `${base}gone/` }]);
+            expect([...result.notFoundUrls]).toEqual([`${base}gone/`]);
+        });
+    });
+
     // ─── processPage ─────────────────────────────────────────────────
     describe('processPage', () => {
         afterEach(() => {

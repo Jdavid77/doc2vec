@@ -94,6 +94,17 @@ describe('Utils', () => {
         });
     });
 
+    // ─── stripFragment ──────────────────────────────────────────────
+    describe('stripFragment', () => {
+        it('should drop the fragment and keep the rest as it is', () => {
+            expect(Utils.stripFragment('https://example.com/page/?a=1#section')).toBe('https://example.com/page/?a=1');
+        });
+
+        it('should return a URL without a fragment unchanged', () => {
+            expect(Utils.stripFragment('https://example.com')).toBe('https://example.com');
+        });
+    });
+
     // ─── normalizeUrl ───────────────────────────────────────────────
     describe('normalizeUrl', () => {
         it('should strip hash fragments', () => {
