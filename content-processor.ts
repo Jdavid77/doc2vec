@@ -1,5 +1,5 @@
 import { Readability } from '@mozilla/readability';
-import axios from 'axios';
+import axios, { AxiosResponse } from 'axios';
 import { load } from 'cheerio';
 import { JSDOM } from 'jsdom';
 import puppeteer, { Browser, Page } from 'puppeteer';
@@ -616,6 +616,45 @@ export class ContentProcessor {
             }
         };
 
+        // Redirecting URL → the page of this source it redirects to, whose content
+        // is stored under that page instead. They are kept out of visitedUrls so the
+        // obsolete-chunk cleanup removes what earlier crawls stored under them,
+        // and tracked here so they aren't loaded again.
+        const redirectedUrls: Map<string, string> = new Map();
+        // Pages that exist but could not be stored in this crawl
+        const unstoredUrls: Set<string> = new Set();
+        const isSeen = (url: string): boolean => {
+            const normalized = Utils.normalizeUrl(url);
+            return visitedUrls.has(normalized) || redirectedUrls.has(normalized);
+        };
+
+        // If loading `url` ended on another page of this source, records the
+        // redirect and returns that page's URL. Otherwise returns undefined.
+        const recordRedirect = (url: string, finalUrl: string | undefined): string | undefined => {
+            if (!finalUrl) return undefined;
+            const target = Utils.stripFragment(finalUrl);
+            const normalizedUrl = Utils.normalizeUrl(url);
+            if (!target.startsWith(sourceConfig.url) || Utils.normalizeUrl(target) === normalizedUrl) {
+                return undefined;
+            }
+            logger.debug(`${url} redirects to ${target}`);
+            visitedUrls.delete(normalizedUrl);
+            redirectedUrls.set(normalizedUrl, Utils.normalizeUrl(target));
+            return target;
+        };
+
+        // Queues the page a HEAD request was redirected to, so it is processed
+        // under its own URL. Returns false if there was no such redirect.
+        const followHeadRedirect = (url: string, response: AxiosResponse): boolean => {
+            const target = recordRedirect(url, response.request?.res?.responseUrl);
+            if (!target) return false;
+            for (const source of referrers.get(url) ?? []) {
+                addReferrer(target, source);
+            }
+            if (!isSeen(target)) queue.unshift(target);
+            return true;
+        };
+
         // Track whether the page needs to be recreated (e.g., after a timeout error)
         let pageNeedsRecreation = false;
         // Track consecutive protocol-level errors (indicates browser process is degraded)
@@ -672,11 +711,13 @@ export class ContentProcessor {
 
         try {
             while (queue.length > 0) {
-                const url = queue.shift();
-                if (!url) continue;
+                const queuedUrl = queue.shift();
+                if (!queuedUrl) continue;
 
+                // A fragment only points at a section of the same page
+                const url = Utils.stripFragment(queuedUrl);
                 const normalizedUrl = Utils.normalizeUrl(url);
-                if (visitedUrls.has(normalizedUrl)) continue;
+                if (isSeen(url)) continue;
                 visitedUrls.add(normalizedUrl);
 
                 if (!Utils.shouldProcessUrl(url)) {
@@ -770,6 +811,7 @@ export class ContentProcessor {
                     try {
                         const headResponse = await axios.head(url, headConfig);
                         decayBackoff();
+                        if (followHeadRedirect(url, headResponse)) continue;
                         const result = await checkEtag(headResponse.headers['etag']);
                         if (result === 'skip') {
                             // Bypass ETag skip when:
@@ -807,6 +849,7 @@ export class ContentProcessor {
                             try {
                                 const retryResponse = await axios.head(url, headConfig);
                                 decayBackoff();
+                                if (followHeadRedirect(url, retryResponse)) continue;
                                 const result = await checkEtag(retryResponse.headers['etag']);
                                 if (result === 'skip') {
                                     if (forceFullSync) {
@@ -838,6 +881,8 @@ export class ContentProcessor {
                                 // obsolete-chunk cleanup treats it as gone and purges its
                                 // chunks — otherwise deleted pages linger forever.
                                 visitedUrls.delete(normalizedUrl);
+                            } else {
+                                unstoredUrls.add(normalizedUrl);
                             }
                             skippedCount++;
                             continue;
@@ -882,9 +927,18 @@ export class ContentProcessor {
                         }, currentPage);
                     }
 
+                    // Store the page under the URL it was served from, unless that
+                    // URL has already been handled
+                    const redirectTarget = recordRedirect(url, result.finalUrl);
+                    const pageUrl = redirectTarget ?? url;
+                    const alreadyHandled = redirectTarget !== undefined && isSeen(redirectTarget);
+                    if (redirectTarget) visitedUrls.add(Utils.normalizeUrl(redirectTarget));
+
                     let contentProcessedSuccessfully = false;
-                    if (result.content !== null) {
-                        contentProcessedSuccessfully = await processPageContent(url, result.content);
+                    if (alreadyHandled) {
+                        logger.debug(`Content of ${url} already handled as ${pageUrl}`);
+                    } else if (result.content !== null) {
+                        contentProcessedSuccessfully = await processPageContent(pageUrl, result.content);
                         if (Utils.isPdfUrl(url)) {
                             pdfProcessedCount++;
                         } else {
@@ -892,6 +946,10 @@ export class ContentProcessor {
                         }
                     } else {
                         skippedSizeCount++;
+                    }
+
+                    if (!alreadyHandled && !contentProcessedSuccessfully) {
+                        unstoredUrls.add(Utils.normalizeUrl(pageUrl));
                     }
 
                     // Use links extracted from the full rendered DOM by processPage
@@ -902,10 +960,10 @@ export class ContentProcessor {
                         let newLinksFound = 0;
 
                         for (const href of result.links) {
-                            const fullUrl = Utils.buildUrl(href, pageUrlForLinks, logger);
+                            const fullUrl = Utils.stripFragment(Utils.buildUrl(href, pageUrlForLinks, logger));
                             if (fullUrl.startsWith(sourceConfig.url)) {
                                 addReferrer(fullUrl, pageUrlForLinks);
-                                if (!visitedUrls.has(Utils.normalizeUrl(fullUrl))) {
+                                if (!isSeen(fullUrl)) {
                                     if (!queue.includes(fullUrl)) {
                                         queue.push(fullUrl);
                                         newLinksFound++;
@@ -924,7 +982,7 @@ export class ContentProcessor {
                         // Store the ETag for this URL so subsequent runs can skip it
                         if (result.etag && etagStore) {
                             try {
-                                await etagStore.set(url, result.etag);
+                                await etagStore.set(pageUrl, result.etag);
                             } catch {
                                 // ETag storage failure is non-critical
                             }
@@ -932,9 +990,10 @@ export class ContentProcessor {
 
                         // Store the sitemap lastmod for this URL so subsequent runs can
                         // skip it without any HTTP requests when the lastmod hasn't changed
-                        if (urlLastmod && lastmodStore) {
+                        const pageLastmod = sitemapLastmod.get(pageUrl);
+                        if (pageLastmod && lastmodStore) {
                             try {
-                                await lastmodStore.set(url, urlLastmod);
+                                await lastmodStore.set(pageUrl, pageLastmod);
                             } catch {
                                 // Lastmod storage failure is non-critical
                             }
@@ -1032,6 +1091,8 @@ export class ContentProcessor {
                         for (const source of sources) {
                             addBrokenLink(source, url);
                         }
+                    } else {
+                        unstoredUrls.add(normalizedUrl);
                     }
                     
                     // Check if this is a network error (DNS resolution, connection issues, etc.)
@@ -1047,6 +1108,15 @@ export class ContentProcessor {
             if (browserToClose && browserToClose.connected) {
                 await browserToClose.close();
                 logger.debug('Shared browser closed after crawl completed');
+            }
+        }
+
+        // A page that could not be stored may only exist in the database under
+        // another of its URLs. Keep those until the page is stored.
+        for (const url of knownUrls ?? []) {
+            const normalizedUrl = Utils.normalizeUrl(url);
+            if (unstoredUrls.has(redirectedUrls.get(normalizedUrl) ?? normalizedUrl)) {
+                visitedUrls.add(url);
             }
         }
 

@@ -744,7 +744,7 @@ export class DatabaseManager {
             SELECT chunk_id, url FROM vec_items
             WHERE url LIKE ? || '%'
         `);
-        const deleteChunkStmt = db.prepare(`DELETE FROM vec_items WHERE chunk_id = ?`);
+        const deleteChunkStmt = db.prepare(`DELETE FROM vec_items WHERE chunk_id = ? AND url = ?`);
 
         const existingChunks = getChunksForUrlStmt.all(urlPrefix) as { chunk_id: string; url: string }[];
         let deletedCount = 0;
@@ -754,7 +754,7 @@ export class DatabaseManager {
             for (const { chunk_id, url } of existingChunks) {
                 if (!visitedUrls.has(url)) {
                     logger.debug(`Deleting obsolete chunk from SQLite: ${chunk_id.substring(0, 8)}... (URL not visited)`);
-                    deleteChunkStmt.run(chunk_id);
+                    deleteChunkStmt.run(chunk_id, url);
                     deletedCount++;
                     deletedUrls.add(url);
                 }

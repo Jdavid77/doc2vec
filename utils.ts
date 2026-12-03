@@ -34,6 +34,10 @@ export class Utils {
         }
     }
 
+    static stripFragment(url: string): string {
+        return url.split('#', 1)[0];
+    }
+
     static buildUrl(href: string, currentUrl: string, logger?: Logger): string {
         try {
             return new URL(href, currentUrl).toString();
