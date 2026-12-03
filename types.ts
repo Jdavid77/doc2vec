@@ -48,8 +48,14 @@ export interface GithubSourceConfig extends BaseSourceConfig {
 export interface ZendeskSourceConfig extends BaseSourceConfig {
     type: 'zendesk';
     zendesk_subdomain: string;     // e.g., 'mycompany' for mycompany.zendesk.com
-    email: string;                 // Zendesk user email for authentication
-    api_token: string;             // Zendesk API token
+    // OAuth client credentials grant (preferred). The client must be confidential.
+    oauth_client_id?: string;      // the OAuth client's Identifier in Admin Center (not its numeric id)
+    oauth_client_secret?: string;  // the OAuth client's Secret
+    oauth_scope?: string;          // space-separated scopes to request (default: derived from what the source fetches)
+    oauth_token_expires_in?: number; // access token lifetime in seconds, 300-172800 (default: 1800)
+    // API token auth (legacy: Zendesk deactivates API tokens on 2027-04-30)
+    email?: string;                // Zendesk user email for API token auth
+    api_token?: string;            // Zendesk API token
     fetch_tickets?: boolean;       // Whether to fetch tickets (default: true)
     fetch_articles?: boolean;      // Whether to fetch help center articles (default: true)
     start_date?: string;           // For incremental updates (default: start of current year)
@@ -106,6 +112,8 @@ export interface QdrantDatabaseParams {
     qdrant_port?: number;
     collection_name?: string;
     keyword_index?: boolean;   // also store a BM25 keyword vector per chunk, for hybrid search (Qdrant >= 1.18)
+    alias?: string;            // stable name for readers; moved to collection_name after each successful sync
+    alias_min_ratio?: number;  // move the alias only if collection_name holds at least this share of its current target's points (default 0.5)
 }
 
 export interface EmbeddingConfig {

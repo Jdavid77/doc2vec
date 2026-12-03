@@ -53,8 +53,12 @@ export const SOURCE_TYPES: Record<string, { label: string; fields: FieldDef[] }>
     label: 'Zendesk',
     fields: [
       { key: 'zendesk_subdomain', label: 'Subdomain', type: 'string', required: true, placeholder: 'mycompany', help: 'mycompany.zendesk.com' },
-      { key: 'email', label: 'User email', type: 'string', required: true, placeholder: 'agent@company.com' },
-      { key: 'api_token', label: 'API token', type: 'string', required: true, secret: true, placeholder: '${ZENDESK_API_TOKEN}' },
+      { key: 'oauth_client_id', label: 'OAuth client identifier', type: 'string', placeholder: '${ZENDESK_OAUTH_CLIENT_ID}', help: 'Identifier of a confidential OAuth client (client_credentials grant). Set this pair, or the legacy email + API token' },
+      { key: 'oauth_client_secret', label: 'OAuth client secret', type: 'string', secret: true, placeholder: '${ZENDESK_OAUTH_CLIENT_SECRET}' },
+      { key: 'oauth_scope', label: 'OAuth scope', type: 'string', placeholder: 'tickets:read hc:read', help: 'Space-separated scopes to request (default: tickets:read, plus organizations:read with excluded organizations, plus hc:read for articles)' },
+      { key: 'oauth_token_expires_in', label: 'OAuth token lifetime (s)', type: 'number', placeholder: '1800', help: '300-172800 (default: 1800)' },
+      { key: 'email', label: 'User email (legacy)', type: 'string', placeholder: 'agent@company.com', help: 'API token auth; Zendesk deactivates API tokens on 2027-04-30' },
+      { key: 'api_token', label: 'API token (legacy)', type: 'string', secret: true, placeholder: '${ZENDESK_API_TOKEN}' },
       { key: 'fetch_tickets', label: 'Fetch tickets', type: 'boolean' },
       { key: 'fetch_articles', label: 'Fetch help center articles', type: 'boolean' },
       { key: 'start_date', label: 'Start date', type: 'string', placeholder: '2025-01-01' },
@@ -108,6 +112,8 @@ export const DATABASE_TYPES: Record<string, { label: string; fields: FieldDef[] 
       { key: 'qdrant_port', label: 'Port', type: 'number', placeholder: '6333' },
       { key: 'collection_name', label: 'Collection', type: 'string', placeholder: 'my-product' },
       { key: 'keyword_index', label: 'Keyword index (BM25)', type: 'boolean', help: 'Stores a BM25 keyword vector per chunk so the MCP server can run hybrid search (HYBRID_SEARCH=true). Needs Qdrant 1.18 or later; existing chunks are backfilled on the next sync' },
+      { key: 'alias', label: 'Alias', type: 'string', placeholder: 'my-product_current', help: 'A stable name for readers. After each successful sync it is moved to this collection, so a version bump changes only the collection name here' },
+      { key: 'alias_min_ratio', label: 'Alias min ratio', type: 'number', placeholder: '0.5', help: 'Move the alias only if this collection holds at least this share of the points in the collection the alias points at now' },
     ],
   },
 };
