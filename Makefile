@@ -8,6 +8,7 @@ GIT_COMMIT := $(shell git rev-parse --short HEAD || echo "unknown")
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/-dirty//' | grep v || echo "v0.0.0-$(GIT_COMMIT)")
 
 MCP_IMAGE_NAME ?= mcp
+CONTROLLER_IMAGE_NAME ?= controller
 
 # Local architecture detection to build for the current platform
 LOCALARCH ?= $(shell uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
@@ -27,6 +28,11 @@ create-builder:
 .PHONY: build-mcp
 build-mcp: create-builder
 	$(DOCKER_BUILDER) build $(DOCKER_BUILD_ARGS) --builder $(BUILDX_BUILDER_NAME) -t $(DOCKER_REGISTRY)/$(DOCKER_REPO)/$(MCP_IMAGE_NAME):$(VERSION)  -f mcp/Dockerfile ./mcp
+
+# Build the controller image
+.PHONY: build-controller
+build-controller: create-builder
+	$(DOCKER_BUILDER) build $(DOCKER_BUILD_ARGS) --builder $(BUILDX_BUILDER_NAME) --target runtime -t $(DOCKER_REGISTRY)/$(DOCKER_REPO)/$(CONTROLLER_IMAGE_NAME):$(VERSION) .
 
 # Run the MCP image
 .PHONY: run-mcp

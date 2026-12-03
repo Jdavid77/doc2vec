@@ -48,6 +48,7 @@ jobs:
           export VERSION=$(echo "$GITHUB_REF" | cut -c12-)
         fi
         make build-mcp
+        make build-controller DOCKER_BUILD_ARGS="--push --platform linux/amd64"
 
   release:
     # Only run release after images and helm chart are pushed
