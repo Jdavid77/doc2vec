@@ -391,6 +391,21 @@ describe('DatabaseManager', () => {
             expect(remaining[0].chunk_id).toBe('chunk-1');
         });
 
+        it('should keep a visited page whose chunks share ids with an obsolete URL', () => {
+            const url = 'https://example.com/page';
+            for (const chunkUrl of [url, `${url}#section`]) {
+                const chunk = createTestChunk();
+                chunk.metadata.chunk_id = 'same-text';
+                chunk.metadata.url = chunkUrl;
+                DatabaseManager.insertVectorsSQLite(db, chunk, createTestEmbedding(), testLogger);
+            }
+
+            DatabaseManager.removeObsoleteChunksSQLite(db, new Set([url]), 'https://example.com', testLogger);
+
+            const remaining = db.prepare('SELECT url FROM vec_items').all() as any[];
+            expect(remaining).toEqual([{ url }]);
+        });
+
         it('should not delete chunks when all URLs are visited', () => {
             const embedding = createTestEmbedding();
 
