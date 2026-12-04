@@ -18,7 +18,7 @@ npx vitest run --execArgv=--liftoff-only
 
 ## Releases
 
-- Nothing is published to npm. A tag builds the images in `.github/workflows/tag.yaml`.
+- Nothing is published to npm. `.github/workflows/tag.yaml` builds both images on every pull request without pushing them. A tag, or a manual run with a version, pushes them; only a tag makes a GitHub release.
 - Tags are `v<upstream version>-rerank.<n>`, e.g. `v2.18.1-rerank.1`. Never reuse an upstream tag such as `v2.18.1`: upstream already has them.
 - The workflow drops the leading `v`, so `v2.18.1-rerank.1` builds `ghcr.io/jdavid77/doc2vec/controller:2.18.1-rerank.1` and `ghcr.io/jdavid77/doc2vec/mcp:2.18.1-rerank.1`.
 - The controller image is the root `Dockerfile`, target `runtime` (amd64 only). The MCP image is `mcp/Dockerfile` (amd64 and arm64).
